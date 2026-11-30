@@ -1012,12 +1012,15 @@ function json_dwipreproc() {
   Multiplier=$(mrinfo "$1" -multiplier)
   Transform=($(mrinfo "${1}" -transform))
 
-  res_rpe=$(mrinfo "$4" -spacing)
-  Size_rpe=$(mrinfo "$4" -size)
-  Strides_rpe=$(mrinfo "$4" -strides)
-  Offset_rpe=$(mrinfo "$4" -offset)
-  Multiplier_rpe=$(mrinfo "$4" -multiplier)
-  Transform_rpe=($(mrinfo "$4" -transform))
+  local res_rpe Size_rpe Strides_rpe Offset_rpe Multiplier_rpe Transform_rpe
+  if [[ -f "$4" ]]; then
+    res_rpe=$(mrinfo "$4" -spacing)
+    Size_rpe=$(mrinfo "$4" -size)
+    Strides_rpe=$(mrinfo "$4" -strides)
+    Offset_rpe=$(mrinfo "$4" -offset)
+    Multiplier_rpe=$(mrinfo "$4" -multiplier)
+    Transform_rpe=($(mrinfo "$4" -transform))
+  fi
 
   Info "Creating DWI preproc json file"
   echo -e "{
@@ -1061,13 +1064,14 @@ function json_dwipreproc() {
     },
     \"Denoising\": \"Marchenko-Pastur PCA denoising, dwidenoise\",
     \"GibbsRingCorrection\": \"mrdegibbs\",
+    \"SusceptibilityDistortionCorrection\": \"${sdc_method}\",
     \"dwiflspreproc\": {
         \"input\": \"${dwi_4proc}\",
         \"output\": \"${dwi_corr}\",
         \"Shells\": \"${shells[*]}\",
         \"pe_dir\": \"${pe_dir}\",
         \"ReadoutTime\": \"${ReadoutTime}\",
-        \"Options\": \"${opt}\",
+        \"Options\": \"${opt[*]}\",
         \"slm\": \"linear\"
     },
     \"B1fieldCorrection\": \"ANTS N4BiasFieldCorrection\",

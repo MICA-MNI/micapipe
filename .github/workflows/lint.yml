@@ -43,6 +43,9 @@ jobs:
           done
           exit "$fail"
 
+      - name: Synb0-DISCO staging test
+        run: bash tests/test_dwi_synb0.sh
+
   python:
     name: Python syntax
     runs-on: ubuntu-latest

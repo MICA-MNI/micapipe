@@ -115,6 +115,7 @@ parameters:
   proc_dwi:
     dwi_main: "DEFAULT" # multiple inputs
     dwi_rpe: "DEFAULT" # multiple inputs
+    dwi_synb0: null # optional Synb0-DISCO SIF path
     dwi_processed: "FALSE"
     rpe_all: "FALSE"
     dwi_acq: "FALSE" 
