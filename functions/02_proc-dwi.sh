@@ -31,6 +31,7 @@ b0thr=${13}
 bvalscale=${14}
 dwi_upsample=${15}
 PROC=${16}
+dwi_synb0=${17}
 here=$(pwd)
 
 #------------------------------------------------------------------------------#
@@ -77,11 +78,10 @@ if [[ "$dwi_main" != "DEFAULT" ]]; then
     bids_dwis=("${bids_dwis[@]}")
 fi
 # Manage manual inputs: DWI reverse phase encoding
-if [[ "$dwi_rpe" != "DEFAULT" ]]; then
-    IFS=',' read -ra dwi_reverse <<< "$dwi_rpe"
-    dwi_reverse=("${dwi_reverse[@]}")
-elif [[ "$dwi_rpe" == "FALSE" ]]; then
+if [[ "$dwi_rpe" == "FALSE" ]]; then
     dwi_reverse=()
+elif [[ "$dwi_rpe" != "DEFAULT" ]]; then
+    IFS=',' read -ra dwi_reverse <<< "$dwi_rpe"
 fi
 
 # Manage manual inputs: DWI pre-processed
@@ -293,6 +293,8 @@ if [[ ! -f "$dwi_corr" ]]; then ((N++))
       # Get parameters
       ReadoutTime=$(mrinfo "$dwi_dns" -property TotalReadoutTime)
       pe_dir=$(mrinfo "$dwi_dns" -property PhaseEncodingDirection)
+      pe_options=(-pe_dir "$pe_dir" -readout_time "$ReadoutTime")
+      sdc_method="none"
       shells=($(mrinfo "$dwi_dns" -shell_bvalues))
       # Exclude shells with a threshold b-value lower than 15
       for i in "${!shells[@]}"; do if [ "${shells[i]%.*}" -le 15 ]; then unset 'shells[i]'; fi; done
@@ -310,6 +312,7 @@ if [[ ! -f "$dwi_corr" ]]; then ((N++))
 
       # Processing the reverse encoding b0
       if [[ -f "$rpe_dns" ]]; then
+            sdc_method="TOPUP"
             rpe_dim=$(mrinfo "$rpe_dns" -ndim)
             dwgrad=$(mrinfo "$rpe_dns" -dwgrad | wc -l)
 
@@ -340,17 +343,41 @@ if [[ ! -f "$dwi_corr" ]]; then ((N++))
                 mrconvert "${rpe_dns}" "$drpe_4proc" -coord 0 0:"${dimNew[0]}" -coord 1 0:"${dimNew[1]}" -coord 2 0:"${dimNew[2]}" -coord 3 0:end -force
                 Do_cmd mrcat "${dwi_4proc}" "${drpe_4proc}" "$dwi_all"
                 dwi_4proc="$dwi_all"
-                opt="-rpe_all"
+                opt=(-rpe_all)
 
             elif [[ "$rpe_all" == FALSE ]]; then
                 b0_pair="${tmp}/b0_pair.mif"
                 # Concatenate the pe and rpe b0s
                 Do_cmd mrcat "${tmp}/b0_meanMainPhase.nii.gz" "${tmp}/b0_ReversePhase.nii.gz" "$b0_pair" -nthreads "$threads"
-                opt="-rpe_pair -align_seepi -se_epi ${b0_pair}"
+                opt=(-rpe_pair -align_seepi -se_epi "$b0_pair")
             fi
+      elif [[ -n "$dwi_synb0" ]]; then
+            if (( ${#dwi_reverse[@]} > 0 )); then
+                Error "Reverse phase-encoding input was selected but could not be prepared. Check the input and logs."
+                exit 1
+            fi
+            if [[ "$rpe_all" == TRUE ]]; then
+                Error "Synb0-DISCO requires single-phase-encoding DWI. Use it without -rpe_all."
+                exit 1
+            fi
+            source "$MICAPIPE/functions/dwi_synb0.sh"
+            synb0_work="$tmp/synb0"
+            if ! prepare_synb0_pair "$dwi_4proc" "$T1nativepro" "$dwi_synb0" "$synb0_work" "$threads" "$b0thr"; then
+                Error "Synb0-DISCO preparation failed. See the logs and $synb0_work"
+                exit 1
+            fi
+            sdc_method="Synb0-DISCO"
+            pe_options=()
+            # Use the settings from Synb0-DISCO's src/synb0.cnf with micapipe's FSL.
+            synb0_topup=(--warpres=20,16,14,12,10,6,4 --subsamp=2,2,2,2,2,1,1
+                         --fwhm=8,6,4,3,3,2,1 --miter=5,5,5,5,5,15,15
+                         --lambda=0.005,0.001,0.0001,0.000015,0.000005,0.0000005,0.00000005
+                         --ssqlambda=1 --regmod=bending_energy --estmov=1,1,1,1,1,0,0
+                         --minmet=0,0,0,0,0,1,1 --splineorder=3 --numprec=double --interp=spline --scale=1)
+            opt=(-rpe_header -se_epi "$synb0_work/b0_pair.mif" -topup_options " ${synb0_topup[*]}")
       else
             Warning "Reverse phase encoding image was not found it will be omitted"
-            opt='-rpe_none'
+            opt=(-rpe_none)
       fi
 
       Info "dwifslpreproc parameters:"
@@ -360,21 +387,22 @@ if [[ ! -f "$dwi_corr" ]]; then ((N++))
       Note "DWI to process dim  :" "$(mrinfo "$dwi_4proc" -size)"
       Note "pe_dir              :" "$pe_dir"
       Note "Readout Time        :" "$ReadoutTime"
-      Note "Options             :" "$opt"
+      Note "Distortion correction:" "$sdc_method"
 
-      # Preprocess each shell
-      # DWIs all acquired with a single fixed phase encoding; but additionally a
-      # pair of b=0 images with reversed phase encoding to estimate the inhomogeneity field:
-      echo -e "COMMAND --> dwifslpreproc $dwi_4proc $dwi_corr $opt -pe_dir $pe_dir -readout_time $ReadoutTime -eddy_options \" --data_is_shelled --slm=linear --repol\" -nthreads $threads -nocleanup -scratch $tmp -force"
+      # Run eddy, with TOPUP inputs when available.
+      preproc_cmd=(dwifslpreproc "$dwi_4proc" "$dwi_corr" "${opt[@]}" "${pe_options[@]}"
+                   -eddy_options " --data_is_shelled --slm=linear --repol"
+                   -nthreads "$threads" -nocleanup -scratch "$tmp" -force)
+      printf 'COMMAND -->'; printf ' %q' "${preproc_cmd[@]}"; printf '\n'
       # dwifslpreproc runs eddy_cuda first and falls back to eddy_cpu if it fails.
       # The pipeline hides the GPUs, which left eddy_cuda failing with
       # cudaErrorNoDevice on every host and the fallback taking hours of CPU
       # instead of minutes, so hand them back for this step. A host with no GPU
       # keeps the quiet CPU path it already had.
-      ( if has_gpu; then restore_gpus; Info "dwifslpreproc may use eddy_cuda on this host"; fi
-        dwifslpreproc "$dwi_4proc" "$dwi_corr" $opt -pe_dir "$pe_dir" -readout_time "$ReadoutTime" -eddy_options " --data_is_shelled --slm=linear --repol" -nthreads "$threads" -nocleanup -scratch "$tmp" -force )
-      # Step QC
-      if [[ ! -f "$dwi_corr" ]]; then Error "dwifslpreproc failed, check the logs"; exit;
+      if ! ( if has_gpu; then restore_gpus; Info "dwifslpreproc may use eddy_cuda on this host"; fi
+             "${preproc_cmd[@]}" ) || [[ ! -f "$dwi_corr" ]]; then
+          Error "dwifslpreproc failed, check the logs"
+          exit 1
       else
           # Bias field correction DWI
           dwi_n4="${tmp}/${idBIDS}_space-dwi_desc-dwi_preproc_N4.mif"

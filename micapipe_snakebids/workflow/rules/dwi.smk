@@ -21,6 +21,8 @@ def get_sc_outputs(inputs, output_dir):
         session="{session}"
     ) 
 
+synb0_image = config["parameters"]["proc_dwi"].get("dwi_synb0")
+
 # rule for diffusion processing
 rule proc_dwi:
     input:
@@ -34,19 +36,20 @@ rule proc_dwi:
     params:
         dwi_main=process_multi_inputs(config["parameters"]["proc_dwi"]["dwi_main"]),
         dwi_rpe=process_multi_inputs(config["parameters"]["proc_dwi"]["dwi_rpe"]),
+        dwi_synb0=["-dwi_synb0", synb0_image] if synb0_image else [],
         dwi_processed=config["parameters"]["proc_dwi"]["dwi_processed"],
-        rpe_all=config["parameters"]["proc_dwi"]["rpe_all"],
         b0thr=config["parameters"]["proc_dwi"]["b0thr"],
         # the following are just flags
         dwi_acq=process_optional_flags(config["parameters"]["proc_dwi"]["dwi_acq"], "dwi_acq"),
         no_bvalue_scaling=process_flags(config["parameters"]["proc_dwi"]["no_bvalue_scaling"], "no_bvalue_scaling"),
         dwi_upsample=process_flags(config["parameters"]["proc_dwi"]["dwi_upsample"], "dwi_upsample"),
+        rpe_all=process_flags(config["parameters"]["proc_dwi"]["rpe_all"], "rpe_all"),
     threads: config.get("threads", 4),
     shell:
         """
         {command} -sub sub-{wildcards.subject} -out {output_args} -bids {bids_args} -proc_dwi \
             -threads {threads} -ses {wildcards.session} -dwi_main {params.dwi_main} -dwi_rpe {params.dwi_rpe} \
-            -dwi_processed {params.dwi_processed} -rpe_all {params.rpe_all} \
+            -fs_licence {fs_licence_args:q} -dwi_processed {params.dwi_processed} {params.rpe_all} {params.dwi_synb0:q} \
             -b0thr {params.b0thr} {params.dwi_acq} {params.no_bvalue_scaling} {params.dwi_upsample}
         """
 
